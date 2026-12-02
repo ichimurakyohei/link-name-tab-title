@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Link Name Tab Title",
+  "version": "1.0.0",
+  "description": "リンクを新しいタブで開いたとき、そのタブのタイトルをクリックしたリンクのテキストに置き換えます。",
+  "minimum_chrome_version": "102",
+  "permissions": ["storage", "webNavigation"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "action": {
+    "default_title": "Link Name Tab Title",
+    "default_popup": "popup.html"
+  }
+}

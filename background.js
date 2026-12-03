@@ -6,6 +6,7 @@ const DEFAULTS = Object.freeze({ enabled: true, maxLength: 60 });
 const CLICK_TTL_MS = 15_000;  // クリック記録を有効とみなす時間
 const LOOSE_MATCH_MS = 3_000; // URL が一致しなくても「直前のクリック」とみなす時間（リダイレクト用URLへの書き換え対策）
 const PENDING_TTL_MS = 3_000; // クリック記録より先にタブが作られたとき、記録の到着を待つ時間
+const SPA_REDIRECT_MS = 2_000; // 読み込み直後の URL の書き換え（SPA のリダイレクト）は、別の画面への移動とみなさない
 const STORAGE_KEY = 'tabTitles';
 
 /** sourceTabId -> [{ url, normUrl, text, time }] */
@@ -34,6 +35,16 @@ function withEntries(fn) {
 }
 
 // ---------- ユーティリティ ----------
+
+/** 画面を見分けるための URL（クエリと # は無視する） */
+function screenOf(url) {
+  try {
+    const u = new URL(url);
+    return u.origin + u.pathname;
+  } catch {
+    return url;
+  }
+}
 
 function normalizeUrl(url) {
   try {
@@ -151,7 +162,7 @@ async function handleLinkClicked(msg, sender) {
 // ---------- タブのその後 ----------
 
 // 最初のページ（とそのリダイレクト・再読み込み）だけにタイトルを付け、
-// そのタブで別のページへ移ったら外す。SPA のページ内遷移（pushState）では外さない。
+// そのタブで別の画面へ移ったら外す（外したあとに「戻る」で戻っても、本来のタイトルのまま）。
 chrome.webNavigation.onCommitted.addListener((d) => {
   if (d.frameId !== 0) return;
   withEntries((e) => {
@@ -163,9 +174,32 @@ chrome.webNavigation.onCommitted.addListener((d) => {
       d.transitionType === 'reload' ||
       q.includes('client_redirect') ||
       q.includes('server_redirect');
-    if (keep) entry.commits += 1;
-    else delete e[d.tabId];
+    if (keep) {
+      entry.commits += 1;
+      entry.screen = screenOf(d.url);
+      entry.committedAt = Date.now();
+    } else {
+      delete e[d.tabId];
+    }
   });
+});
+
+// SPA の画面遷移（pushState。GitHub など）では onCommitted が来ないので、パスが変わったら外す
+chrome.webNavigation.onHistoryStateUpdated.addListener(async (d) => {
+  if (d.frameId !== 0) return;
+  const released = await withEntries((e) => {
+    const entry = e[d.tabId];
+    if (!entry) return false;
+    const screen = screenOf(d.url);
+    if (!entry.screen || Date.now() - (entry.committedAt ?? 0) <= SPA_REDIRECT_MS) {
+      entry.screen = screen; // 読み込み直後の書き換えは同じ画面として扱う
+      return false;
+    }
+    if (screen === entry.screen) return false; // クエリだけの変化（タブ切り替えなど）は同じ画面
+    delete e[d.tabId];
+    return true;
+  });
+  if (released) chrome.tabs.sendMessage(d.tabId, { type: 'release' }, { frameId: 0 }).catch(() => {});
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {

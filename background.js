@@ -36,11 +36,11 @@ function withEntries(fn) {
 
 // ---------- ユーティリティ ----------
 
-/** 画面を見分けるための URL（クエリと # は無視する） */
+/** 画面を見分けるための URL（# は無視する。# で画面を切り替えるサイトは content script が知らせる） */
 function screenOf(url) {
   try {
     const u = new URL(url);
-    return u.origin + u.pathname;
+    return u.origin + u.pathname + u.search;
   } catch {
     return url;
   }
@@ -184,22 +184,28 @@ chrome.webNavigation.onCommitted.addListener((d) => {
   });
 });
 
-// SPA の画面遷移（pushState。GitHub など）では onCommitted が来ないので、パスが変わったら外す
-chrome.webNavigation.onHistoryStateUpdated.addListener(async (d) => {
-  if (d.frameId !== 0) return;
+/**
+ * SPA の画面遷移でリンク名を外す。screen が null のときは、content script が「別の画面へ移った」と判断した（# による画面の切り替え）。
+ * 読み込み直後の URL の書き換え（SPA のリダイレクト）は、別の画面への移動とみなさない。
+ */
+async function releaseOnScreenChange(tabId, screen) {
   const released = await withEntries((e) => {
-    const entry = e[d.tabId];
+    const entry = e[tabId];
     if (!entry) return false;
-    const screen = screenOf(d.url);
-    if (!entry.screen || Date.now() - (entry.committedAt ?? 0) <= SPA_REDIRECT_MS) {
-      entry.screen = screen; // 読み込み直後の書き換えは同じ画面として扱う
+    if (Date.now() - (entry.committedAt ?? 0) <= SPA_REDIRECT_MS || (screen && !entry.screen)) {
+      if (screen) entry.screen = screen;
       return false;
     }
-    if (screen === entry.screen) return false; // クエリだけの変化（タブ切り替えなど）は同じ画面
-    delete e[d.tabId];
+    if (screen && screen === entry.screen) return false;
+    delete e[tabId];
     return true;
   });
-  if (released) chrome.tabs.sendMessage(d.tabId, { type: 'release' }, { frameId: 0 }).catch(() => {});
+  if (released) chrome.tabs.sendMessage(tabId, { type: 'release' }, { frameId: 0 }).catch(() => {});
+}
+
+// pushState による画面遷移（GitHub など）では onCommitted が来ないので、パスかクエリが変わったら外す
+chrome.webNavigation.onHistoryStateUpdated.addListener((d) => {
+  if (d.frameId === 0) releaseOnScreenChange(d.tabId, screenOf(d.url));
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -238,6 +244,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       })().then(sendResponse, () => sendResponse(null));
       return true;
     }
+
+    case 'routeChanged': // content script から（# による画面の切り替え）
+      if (sender.tab?.id != null && sender.frameId === 0) releaseOnScreenChange(sender.tab.id, null);
+      return false;
 
     case 'getTabStatus': // ポップアップから
       withEntries((e) => e[msg.tabId])

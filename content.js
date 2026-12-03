@@ -180,6 +180,19 @@
     else requestTitle();
   });
 
+  /** ページ内の見出しなどへのジャンプか（そのページに同じ id・name の要素がある） */
+  function isInPageAnchor(hash) {
+    if (!hash || hash === '#' || /^#top$/i.test(hash)) return true;
+    let id = hash.slice(1);
+    try { id = decodeURIComponent(id); } catch { /* そのまま使う */ }
+    return Boolean(document.getElementById(id) || document.getElementsByName(id).length);
+  }
+
+  // # で画面を切り替えるサイト（Gmail の #inbox/… など）で別の画面へ移ったら、リンク名を外してもらう
+  window.addEventListener('hashchange', () => {
+    if (forcedTitle && !isInPageAnchor(location.hash)) send({ type: 'routeChanged' });
+  }, { passive: true });
+
   // 念のため、節目でも確かめる（MutationObserver が拾えない書き換え方への保険）
   for (const type of ['DOMContentLoaded', 'load', 'popstate', 'hashchange', 'visibilitychange']) {
     window.addEventListener(type, enforce, { passive: true });
